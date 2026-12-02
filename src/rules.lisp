@@ -496,7 +496,8 @@ restricted, not well typed, or exceeds its bounds."
       (let ((normalized-guards
               (mapcar
                (lambda (guard)
-                 (let ((items (coerce guard 'list)))
+                 (let ((items (and (or (proper-list-p guard) (vectorp guard))
+                                   (coerce guard 'list))))
                    (unless (and (= (length items) 3)
                                 (guard--comparison (first items)))
                      (datalisp--fail ':invalid-rule guard
@@ -509,7 +510,8 @@ restricted, not well typed, or exceeds its bounds."
             (normalized-bindings
               (mapcar
                (lambda (binding)
-                 (let ((items (coerce binding 'list)))
+                 (let ((items (and (or (proper-list-p binding) (vectorp binding))
+                                   (coerce binding 'list))))
                    (unless (and (= (length items) 2) (variable-p (first items)))
                      (datalisp--fail ':invalid-rule binding
                                       "A binding is a new variable and the expression computing it."))
