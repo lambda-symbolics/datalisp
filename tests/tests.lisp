@@ -1,0 +1,327 @@
+(in-package #:datalisp)
+
+(defvar *test-checks* 0)
+
+(defun test-assert (value description)
+  "Signal an error described by DESCRIPTION if VALUE is false."
+  (unless value (error "~A" description))
+  (incf *test-checks*)
+  nil)
+
+(-> test-error-code (function) (option keyword))
+(defun test-error-code (function)
+  "Return the DATALISP-ERROR code FUNCTION signals, or NIL when it returns."
+  (handler-case
+      (progn
+        (funcall function)
+        nil)
+    (datalisp-error (condition)
+      (datalisp-error-code condition))))
+
+(-> test-terms () null)
+(defun test-terms ()
+  "Test term parsing, canonical forms, comparison, and presentation."
+  (dolist (case '(("2026-10-22T13:00:00Z" :instant (:instant "2026-10-22T13:00:00Z"))
+                  ("2026-10-22T15:00+02:00" :instant (:instant "2026-10-22T13:00:00Z"))
+                  ("2026-10-22T07:30:15.250-0530" :instant (:instant "2026-10-22T13:00:15Z"))
+                  ("2026-10-22" :date (:date "2026-10-22"))
+                  ("PT30M" :duration (:duration 1800))
+                  ("P1DT2H" :duration (:duration 93600))
+                  ("-PT5M" :duration (:duration -300))
+                  (90 :duration (:duration 90))
+                  ("2.5" :number 5/2)
+                  (7 :number 7)
+                  ("true" :boolean :true)
+                  ("event-42" :entity "event-42")
+                  (("30" "km") :quantity :invalid)
+                  ((30 "km") :quantity (:quantity 30 "km"))
+                  ((12 "EUR") :quantity (:quantity 12 "EUR"))))
+    (destructuring-bind (input type expected) case
+      (test-assert (if (eq expected :invalid)
+                       (eq (test-error-code
+                            (lambda () (term-from-input input type)))
+                           ':invalid-term)
+                       (equal (term-from-input input type) expected))
+                   (format nil "~S as ~A reads as ~S" input type expected))))
+  (dolist (case '(("2026-10-22T13:00" :instant)
+                  ("2026-02-30" :date)
+                  ("P1M" :duration)
+                  ("PT" :duration)
+                  ("" :entity)
+                  ((3 "furlongs") :quantity)
+                  ("maybe" :boolean)))
+    (destructuring-bind (input type) case
+      (test-assert (eq (test-error-code
+                        (lambda () (term-from-input input type)))
+                       ':invalid-term)
+                   (format nil "~S is rejected as ~A" input type))))
+  (test-assert (and (= (term-compare '(:quantity 1 "km") '(:quantity 999 "m")) 1)
+                    (term= '(:quantity 1 "km") '(:quantity 1000 "m"))
+                    (= (term-compare '(:instant "2026-10-22T13:00:00Z")
+                                               '(:instant "2026-10-22T14:00:00Z"))
+                       -1)
+                    (= (term-compare '(:duration 60) '(:duration 60)) 0))
+               "terms compare within their class, converting units")
+  (test-assert (eq (test-error-code
+                    (lambda ()
+                      (term-compare '(:quantity 1 "km") '(:quantity 1 "kg"))))
+                   ':incomparable)
+               "different dimensions do not compare")
+  (test-assert (not (term= '(:quantity 1 "EUR") '(:quantity 1 "USD")))
+               "different currencies are different values")
+  (test-assert (equal (mapcar #'term-display
+                              '((:instant "2026-10-22T13:00:00Z") (:duration 5430)
+                                (:quantity 5/2 "km") 1/3 :false))
+                      '("2026-10-22 13:00 UTC" "1h 30m 30s" "2.5 km" "0.333333" "false"))
+               "terms display compactly for people")
+  (test-assert (and (term-p '(:instant "2026-10-22T13:00:00Z"))
+                    (not (term-p '(:instant "2026-10-22T15:00:00+02:00")))
+                    (not (term-p '(:duration 1.5)))
+                    (not (term-p '(:quantity 3 "furlongs"))))
+               "only canonical forms are terms")
+  nil)
+
+(-> knowledge-tests--event-schema () list)
+(defun knowledge-tests--event-schema ()
+  "Return a schema keyed by its event, so one event has one start."
+  (make-schema :predicate "event.start"
+                         :arguments '((:name "event" :type :entity)
+                                      (:name "time" :type :instant))
+                         :key       '("event")
+                         :template  "{event} starts at {time}"))
+
+(-> test-schemas () null)
+(defun test-schemas ()
+  "Test schemas, canonical propositions, and conflict keys."
+  (let* ((schema (knowledge-tests--event-schema))
+         (start  (make-proposition
+                  schema '("review" "2026-10-22T15:00+02:00")))
+         (same   (make-proposition
+                  schema '("review" "2026-10-22T13:00:00Z")))
+         (later  (make-proposition
+                  schema '("review" "2026-10-22T14:00:00Z")))
+         (denied (make-proposition
+                  schema '("review" "2026-10-22T13:00:00Z") :negated t)))
+    (test-assert (and (equal start same)
+                      (equal start '("event.start" "review" (:instant "2026-10-22T13:00:00Z"))))
+                 "propositions are canonical whatever the input zone")
+    (test-assert (and (equal (proposition-key start schema)
+                             (proposition-key later schema))
+                      (not (propositions-equal-p start later))
+                      (null (proposition-key denied schema)))
+                 "claims keyed by the same event with other times conflict")
+    (test-assert (equal (list (proposition-display start schema)
+                              (proposition-display denied nil))
+                        '("review starts at 2026-10-22 13:00 UTC"
+                          "not: event.start(review, 2026-10-22 13:00 UTC)"))
+                 "propositions read as sentences through their template")
+    (dolist (case (list (list "a wrong arity"
+                              (lambda () (make-proposition schema '("review"))))
+                        (list "a rule variable"
+                              (lambda () (make-proposition
+                                          schema '("?event" "2026-10-22T13:00:00Z"))))))
+      (test-assert (eq (test-error-code (second case)) ':invalid-claim)
+                   (format nil "~A is not a claim" (first case))))
+    (test-assert (handler-case (progn (make-proposition schema '("review" "1pm")) nil)
+                   (datalisp-error (condition)
+                     (and (eq (datalisp-error-code condition) ':invalid-term)
+                          (search "Argument time of event.start"
+                                  (datalisp-error-message condition))
+                          t)))
+                 "a mistyped argument names the argument it belongs to")
+    (dolist (case (list (list "an unqualified predicate"
+                              (lambda () (make-schema
+                                          :predicate "start"
+                                          :arguments '((:name "x" :type :entity)))))
+                        (list "an unknown type"
+                              (lambda () (make-schema
+                                          :predicate "a.b"
+                                          :arguments '((:name "x" :type :colour)))))
+                        (list "a duplicate argument"
+                              (lambda () (make-schema
+                                          :predicate "a.b"
+                                          :arguments '((:name "x" :type :entity)
+                                                       (:name "x" :type :number)))))
+                        (list "a key naming no argument"
+                              (lambda () (make-schema
+                                          :predicate "a.b"
+                                          :arguments '((:name "x" :type :entity)
+                                                       (:name "y" :type :number))
+                                          :key       '("z"))))
+                        (list "a unit on a number"
+                              (lambda () (make-schema
+                                          :predicate "a.b"
+                                          :arguments '((:name "x" :type :number :unit "km")))))))
+      (test-assert (eq (test-error-code (second case)) ':invalid-schema)
+                   (format nil "~A is not a schema" (first case))))
+    (let ((distance (make-schema
+                     :predicate "route.distance"
+                     :arguments '((:name "route" :type :entity)
+                                  (:name "length" :type :quantity :unit "km")))))
+      (test-assert (and (make-proposition distance '("r1" (12 "mi")))
+                        (eq (test-error-code
+                             (lambda ()
+                               (make-proposition distance '("r1" (12 "kg")))))
+                            ':invalid-claim))
+                   "a quantity argument accepts only units of its dimension")))
+  nil)
+(-> test-rule-validation () null)
+(defun test-rule-validation ()
+  "Test that rules are range restricted, well typed, bounded, and acyclic."
+  (let* ((definitions '(("event.start" :instant) ("event.travel" :duration)
+                        ("event.buffer" :duration) ("event.departure" :instant) ("event.cancelled" nil)))
+         (schemas (lambda (predicate)
+                    (when-let ((entry (assoc predicate definitions :test #'string=)))
+                      (make-schema :predicate predicate
+                                   :arguments (append '((:name "event" :type :entity))
+                                                      (when (second entry)
+                                                         (list (list :name "value" :type (second entry))))))))))
+    (test-assert (rule-p (make-rule :id "departure" :schema-function schemas
+                                   :premises '(("event.start" "?event" "?start")
+                                               ("event.travel" "?event" "?travel")
+                                               ("event.buffer" "?event" "?buffer")
+                                               (:not ("event.cancelled" "?event")))
+                                   :bindings '(("?leave" ("-" "?start" ("+" "?travel" "?buffer"))))
+                                   :conclusion '("event.departure" "?event" "?leave")))
+                 "the departure rule is valid")
+      (dolist (case
+               `(("an unbound conclusion variable"
+                  :invalid-rule
+                  (:premises   (("event.start" "?event" "?start"))
+                   :conclusion ("event.departure" "?event" "?leave")))
+                 ("a computation on the wrong types"
+                  :invalid-rule
+                  (:premises   (("event.start" "?event" "?start"))
+                   :bindings   (("?leave" ("-" "?start" 5)))
+                   :conclusion ("event.departure" "?event" "?leave")))
+                 ("an unknown computation"
+                  :invalid-rule
+                  (:premises   (("event.start" "?event" "?start"))
+                   :bindings   (("?leave" ("later" "?start")))
+                   :conclusion ("event.departure" "?event" "?leave")))
+                 ("a negation of an unbound variable"
+                  :invalid-rule
+                  (:premises   (("event.start" "?event" "?start")
+                                (:not ("event.cancelled" "?other")))
+                   :conclusion ("event.departure" "?event" "?start")))
+                 ("a guard across types"
+                  :invalid-rule
+                  (:premises   (("event.start" "?event" "?start")
+                                ("event.travel" "?event" "?travel"))
+                   :guards     (("<" "?start" "?travel"))
+                   :conclusion ("event.departure" "?event" "?start")))
+                 ("a conclusion of a premise predicate"
+                  :rule-cycle
+                  (:premises   (("event.start" "?event" "?start"))
+                   :conclusion ("event.start" "?event" "?start")))
+                 ("an undefined predicate"
+                  :unknown-predicate
+                  (:premises   (("event.room" "?event" "?room"))
+                   :conclusion ("event.departure" "?event" "?room")))
+                 ("a literal of the wrong type"
+                  :invalid-term
+                  (:premises   (("event.start" "review" "one o'clock"))
+                   :conclusion ("event.departure" "review" "2026-10-22T12:00:00Z")))))
+        (destructuring-bind (label code fields) case
+          (test-assert (eq (test-error-code
+                            (lambda ()
+                              (apply #'make-rule :id "r" :schema-function schemas
+                                     fields)))
+                           code)
+                     (format nil "~A is refused as ~(~A~)" label code)))))
+  nil)
+
+(-> test-rule-computations () null)
+(defun test-rule-computations ()
+  "Test rule computations and guards over typed values."
+  (let ((environment (make-hash-table :test #'equal)))
+    (setf (gethash "?start" environment) '(:instant "2026-10-22T13:00:00Z")
+          (gethash "?travel" environment) '(:duration 1800)
+          (gethash "?day" environment) '(:date "2026-10-22")
+          (gethash "?far" environment) '(:quantity 2 "km")
+          (gethash "?near" environment) '(:quantity 500 "m"))
+    (dolist (case '((("-" "?start" ("+" "?travel" (:duration 600))) (:instant "2026-10-22T12:20:00Z"))
+                    (("-" "?start" (:instant "2026-10-22T12:00:00Z")) (:duration 3600))
+                    (("+" "?day" ("days" 10)) (:date "2026-11-01"))
+                    (("+" "?far" "?near") (:quantity 5/2 "km"))
+                    (("in-unit" "?far" "m") (:quantity 2000 "m"))
+                    (("/" "?travel" (:duration 600)) 3)
+                    (("max" "?near" "?far") (:quantity 2 "km"))
+                    (("weekday" "?day") 4)
+                    (("date" "?start") (:date "2026-10-22"))))
+      (destructuring-bind (expression expected) case
+        (test-assert (equal (evaluate-expression expression environment) expected)
+                     (format nil "~S computes ~S" expression expected))))
+    (dolist (expression '(("/" "?travel" 0) ("+" "?day" ("hours" 5)) ("+" "?far" (:quantity 1 "kg"))))
+      (test-assert (eq (test-error-code
+                        (lambda () (evaluate-expression expression environment)))
+                       ':evaluation)
+                   (format nil "~S is an evaluation error" expression)))
+    (test-assert (and (guard-holds-p '("<" "?near" "?far") environment)
+                      (not (guard-holds-p '(">=" "?travel" (:duration 3600)) environment))
+                      (guard-holds-p '("=" "?far" (:quantity 2000 "m")) environment))
+                 "guards compare converted values")
+    (test-assert (equal (expression-from-input #("-" "?start" "PT10M"))
+                        '("-" "?start" (:duration 600)))
+                 "durations written as text become duration literals"))
+  nil)
+
+
+(defun test-evaluation ()
+  "Test that explicit negation and bounded rule evaluation produce the expected proofs."
+  (let* ((schemas (loop for predicate in '("event.start" "event.cancelled" "event.departure")
+                        collect (make-schema :predicate predicate
+                                             :key (unless (string= predicate "event.cancelled") '("event"))
+                                             :arguments (if (string= predicate "event.cancelled")
+                                                            '((:name "event" :type :entity))
+                                                            '((:name "event" :type :entity)
+                                                              (:name "time" :type :instant))))))
+         (lookup (lambda (name) (find name schemas :test #'string= :key #'schema-predicate)))
+         (rule (make-rule :id "departure" :schema-function lookup
+                          :premises '(("event.start" "?event" "?start")
+                                      (:not ("event.cancelled" "?event")))
+                          :bindings '(("?leave" ("-" "?start" "PT10M")))
+                          :conclusion '("event.departure" "?event" "?leave")))
+         (rules (list (list :owner 1 rule)))
+         (view (make-instance 'relation-view :schema-function lookup)))
+    (flet ((assert-tuple (id proposition)
+             (seed-node view (make-instance 'relation-node :identifier id :proposition proposition
+                                            :schema (funcall lookup (proposition-predicate proposition))
+                                            :asserted-p t))))
+      (assert-tuple :start '("event.start" "review" (:instant "2026-10-22T13:00:00Z")))
+      (evaluate-rules view rules)
+      (test-assert (null (view-holds view '("event.departure" "?event" "?time")))
+                   "absence of a cancellation does not prove explicit negation")
+      (assert-tuple :negative '(:not ("event.cancelled" "review")))
+      (assert-tuple :positive '("event.cancelled" "review"))
+      (evaluate-rules view rules :goals '("event.cancelled"))
+      (test-assert (null (view-holds view '("event.departure" "?event" "?time")))
+                   "goal pruning skips unrelated rules")
+      (evaluate-rules view rules)
+      (let* ((result (first (view-holds view '("event.departure" "?event" "?time"))))
+             (proof (first (node-justifications result))))
+        (test-assert (and (equal (node-proposition result)
+                                 '("event.departure" "review" (:instant "2026-10-22T12:50:00Z")))
+                          (equal (getf proof :premises) '(:start :negative)))
+                     "the proof names both matched premises in positive-then-negative order")
+        (test-assert (eq (node-status view (view-node view :negative)) ':conflicted)
+                     "opponents are marked as conflicted and can still match rules"))
+      (let ((*match-limit* 0))
+        (evaluate-rules view rules)
+        (test-assert (equal (view-incomplete view) '("departure"))
+                     "evaluation records incomplete rules if the match budget is exhausted"))
+      (let ((alternative (copy-tree rule)))
+        (setf (getf (rest alternative) :id) "alternative")
+        (evaluate-rules view (list (list :owner 1 alternative)))
+        (let ((result (first (view-holds view '("event.departure" "review" "?time")))))
+          (test-assert (= 2 (length (node-justifications result)))
+                       "different rules on the same premises contribute separate proofs")))))
+  nil)
+
+(defun run-tests ()
+  "Run the Datalisp tests."
+  (let ((*test-checks* 0))
+    (mapc #'funcall (list #'test-terms #'test-schemas #'test-rule-validation #'test-rule-computations
+                          #'test-evaluation))
+    (format t "~&Datalisp passed ~D checks.~%" *test-checks*))
+  nil)
