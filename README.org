@@ -1,0 +1,13 @@
+#+title: Datalisp
+
+Datalisp is a Common Lisp library for typed rule inference.
+
+Use schemas to define predicates and rules to derive facts. You can query the
+facts and inspect the proof paths.
+
+#+begin_src lisp
+(asdf:load-system "datalisp")
+(asdf:test-system "datalisp")
+#+end_src
+
+Licensed under [[file:LICENSE.lisp][COLL-Attribution]].
