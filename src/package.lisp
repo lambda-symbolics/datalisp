@@ -25,7 +25,7 @@
    #:node-asserted-p #:date-universal-time #:term-comparable-key
    #:node-justifications #:node-bases #:node-conflicts #:node-add-basis-set
    #:node-supported-p #:node-derived-p #:node-negated-p #:node-status
-   #:view-node #:view-nodes #:view-errors #:view-incomplete #:view-matches
+   #:view-node #:view-nodes #:view-errors #:view-incomplete #:view-matches #:view-proof-p
    #:relevant-rules
    #:view-holds #:view-solve #:seed-node #:evaluate-rules #:conclusion-node
    #:*match-limit* #:*step-limit* #:*solution-limit*))

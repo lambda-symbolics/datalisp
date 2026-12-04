@@ -480,6 +480,62 @@ Returns VIEW. Inspect VIEW-INCOMPLETE and VIEW-ERRORS for evaluation failures."
   "Return VIEW's evaluated claim IDENTIFIER, or NIL."
   (values (gethash identifier (view-nodes view))))
 
+(-> view-proof-p (relation-view relation-node &key (:eligible-p function) (:direct-support-p function)) boolean)
+(defun view-proof-p (view node &key (eligible-p (constantly t)) (direct-support-p (constantly nil)))
+  "Return T if NODE has a finite proof in VIEW, or NIL otherwise.
+
+ELIGIBLE-P filters nodes, including NODE itself. DIRECT-SUPPORT-P tests whether
+an eligible node needs no justification. The defaults admit all nodes and
+provide no direct support. Both predicates take a node and must give stable
+answers without changing the graph during this call.
+
+Any justification suffices if all of its premises have proofs. A missing
+or ineligible premise prevents that justification from proving the node.
+An explicit empty premise list needs no other proof. A cycle alone is not a proof."
+  (let ((seen       (make-hash-table :test #'eq))
+        (proved     (make-hash-table :test #'eq))
+        (dependents (make-hash-table :test #'eq))
+        (pending    nil)
+        (ready      nil))
+    (labels ((visit (candidate)
+               (unless (gethash candidate seen)
+                 (setf (gethash candidate seen) t)
+                 (when (funcall eligible-p candidate)
+                   (push candidate pending))))
+
+             (prove (candidate)
+               (when (eq candidate node)
+                 (return-from view-proof-p t))
+               (unless (gethash candidate proved)
+                 (setf (gethash candidate proved) t)
+                 (push candidate ready)))
+
+             (register-justification (candidate justification)
+               (let ((identifiers (getf justification :premises ':missing)))
+                 (when (proper-list-p identifiers)
+                   (let ((premises (mapcar (lambda (id) (view-node view id)) identifiers)))
+                     (when (every #'identity premises)
+                       (if (null premises)
+                           (prove candidate)
+                           ;; Count and register every occurrence, even repeated premises.
+                           (let ((link (list (length premises) candidate)))
+                             (dolist (premise premises)
+                               (push link (gethash premise dependents))
+                               (visit premise))))))))))
+      ;; Register all premise links before processing any proved nodes.
+      (visit node)
+      (loop while pending
+            do (let ((candidate (pop pending)))
+                 (if (funcall direct-support-p candidate)
+                     (prove candidate)
+                     (dolist (justification (node-justifications candidate))
+                       (register-justification candidate justification)))))
+      (loop while ready
+            do (dolist (link (gethash (pop ready) dependents))
+                 (when (zerop (decf (first link)))
+                   (prove (second link)))))))
+  nil)
+
 (-> view-holds (relation-view list) list)
 (defun view-holds (view pattern)
   "Return VIEW's supported claims matching PATTERN, a proposition with variables.

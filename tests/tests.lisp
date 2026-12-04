@@ -318,10 +318,42 @@
                        "different rules on the same premises contribute separate proofs")))))
   nil)
 
+(-> test-view-proof () null)
+(defun test-view-proof ()
+  "Test that only complete eligible proofs pass, even if the graph contains cycles."
+  (let* ((view  (make-instance 'relation-view))
+         (root  (seed-node view (make-instance 'relation-node :identifier ':root)))
+         (a     (seed-node view (make-instance 'relation-node :identifier ':a)))
+         (b     (seed-node view (make-instance 'relation-node :identifier ':b)))
+         (g     (seed-node view (make-instance 'relation-node :identifier ':g))))
+    (flet ((passed-p (expected description &key (grounded-p t) blocked)
+             (test-assert (eq expected
+                              (view-proof-p view root
+                                            :eligible-p       (lambda (node) (not (eq node blocked)))
+                                            :direct-support-p (lambda (node) (and grounded-p (eq node g)))))
+                          description)))
+      (setf (node-justifications root) '((:premises (:a :b)))
+            (node-justifications a)    '((:premises (:g)))
+            (node-justifications b)    '((:premises (:missing))))
+      (passed-p nil "A missing premise blocks an all-of proof.")
+      (setf (node-justifications b) '((:premises (:missing)) (:premises (:g))))
+      (passed-p t "An independent alternative proves the other premise.")
+      (passed-p nil "An ineligible premise blocks an all-of proof." :blocked b)
+      (passed-p nil "An ineligible root cannot be proved." :blocked root)
+      (setf (node-justifications a) '((:premises (:b)) (:premises (:g)))
+            (node-justifications b) '((:premises (:a))))
+      (passed-p t "A grounded alternative proves both sides of the cycle.")
+      (passed-p nil "An ungrounded cycle does not prove the root." :grounded-p nil)
+      (setf (node-justifications root) '((:premises (:b :a))))
+      (passed-p t "Reversing the premise order gives the same proof.")
+      (setf (node-justifications root) '((:premises (:a :b :a))))
+      (passed-p t "A repeated premise is satisfied by the same proof.")))
+  nil)
+
 (defun run-tests ()
   "Run the Datalisp tests."
   (let ((*test-checks* 0))
     (mapc #'funcall (list #'test-terms #'test-schemas #'test-rule-validation #'test-rule-computations
-                          #'test-evaluation))
+                          #'test-evaluation #'test-view-proof))
     (format t "~&Datalisp passed ~D checks.~%" *test-checks*))
   nil)
