@@ -237,6 +237,7 @@ VALUE cannot be a TYPE."
       (:number
        (or (term--number value)
            (and (stringp value)
+                (not (find #\; value))
                 (handler-case
                     (term--number
                      (sexp-config:read-source
@@ -244,7 +245,6 @@ VALUE cannot be a TYPE."
                               :label                     "numeric term"
                               :maximum-depth             0
                               :maximum-nodes             1
-                              :line-comments-permitted-p nil
                               :allowed-atom-predicate    #'realp
                               :read-default-float-format *read-default-float-format*)))
                   (sexp-config:sexp-config-error () nil)))

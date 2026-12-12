@@ -47,6 +47,7 @@
                   ("2026-02-30" :date)
                   ("P1M" :duration)
                   ("PT" :duration)
+                  ("2;note" :number)
                   ("" :entity)
                   ((3 "furlongs") :quantity)
                   ("maybe" :boolean)))
