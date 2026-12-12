@@ -56,6 +56,11 @@
     :reader        view-nodes
     :type          hash-table
     :documentation "Evaluated claims by identifier, stored and derived.")
+   (indexed
+    :initform      (make-hash-table :test #'eq)
+    :reader        view--indexed
+    :type          hash-table
+    :documentation "Canonical nodes already entered into this view's matching indexes.")
    (supported
     :initform      (make-hash-table :test #'equal)
     :reader        view--supported
@@ -205,17 +210,20 @@ sixteen subsets of the four bases, rather than the number of proof paths."
 (-> view--index-supported (relation-view relation-node) null)
 (defun view--index-supported (view node)
   "Index supported NODE for rule matching, once."
+  (when (gethash node (view--indexed view))
+    (return-from view--index-supported nil))
   (let* ((proposition (node-proposition node))
          (predicate   (proposition-predicate proposition)))
     (if (node-negated-p node)
-        (pushnew node (gethash predicate (view--negated view)))
-        (unless (member node (gethash predicate (view--supported view)))
+        (push node (gethash predicate (view--negated view)))
+        (progn
           (push node (gethash predicate (view--supported view)))
           (loop for term in (proposition-arguments proposition)
                 for position from 0
                 when (stringp term)
                   do (push node (gethash (list predicate position term)
                                          (view--argument-index view)))))))
+  (setf (gethash node (view--indexed view)) t)
   nil)
 
 (-> view--rule-order (list) list)

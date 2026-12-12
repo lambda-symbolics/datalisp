@@ -425,11 +425,28 @@
                      "the last candidate completes the search without a false cutoff"))))
   nil)
 
+(-> test-indexing () null)
+(defun test-indexing ()
+  "Index each supported node once per view, even when support arrives later."
+  (dolist (claim '(("event.open" "review") (:not ("event.open" "review"))))
+    (let ((node (make-instance 'relation-node :identifier 1 :proposition claim))
+          (view (make-instance 'relation-view)))
+      (seed-node view node)
+      (test-assert (null (view-holds view claim)) "unsupported facts do not match")
+      (setf (node-justifications node) '((:premises nil)))
+      (dolist (target (list view (make-instance 'relation-view)))
+        (seed-node target node)
+        (seed-node target node)
+        (test-assert (and (equal (view-holds target claim) (list node))
+                          (= (length (view-solve target (list claim))) 1))
+                     "repeated seeding indexes supported facts once in each view"))))
+  nil)
+
 (defun run-tests ()
   "Run the Datalisp tests."
   (let ((*test-checks* 0))
     (mapc #'funcall (list #'test-terms #'test-schemas #'test-rule-validation #'test-rule-computations
                          #'test-evaluation #'test-view-proof #'test-conflict-keys #'test-query-arity
-                         #'test-match-limits))
+                         #'test-match-limits #'test-indexing))
     (format t "~&Datalisp passed ~D checks.~%" *test-checks*))
   nil)
