@@ -277,9 +277,10 @@ A bound or literal string argument selects candidates through the argument index
   "Extend ENVIRONMENT so PATTERN's arguments match PROPOSITION's, or fail.
 
 Return the extended environment and whether matching succeeded."
-  (let ((result environment))
+  (let ((result environment)
+        (terms  (proposition-arguments proposition)))
     (loop for item in (rest pattern)
-          for term in (proposition-arguments proposition)
+          for term = (if terms (pop terms) (return-from pattern-match (values nil nil)))
           do (if (variable-p item)
                  (let ((bound (assoc item result :test #'string=)))
                    (cond
@@ -289,7 +290,7 @@ Return the extended environment and whether matching succeeded."
                       (return-from pattern-match (values nil nil)))))
                  (unless (term= item term)
                    (return-from pattern-match (values nil nil)))))
-    (values result t)))
+    (if terms (values nil nil) (values result t))))
 
 (-> substitute-term (t list) t)
 (defun substitute-term (item environment)

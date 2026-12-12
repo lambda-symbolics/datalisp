@@ -374,10 +374,26 @@
                      (format nil "conflict for ~S and ~S reflects term equality" left right)))))
   nil)
 
+(-> test-query-arity () null)
+(defun test-query-arity ()
+  "Require complete argument lists for public queries."
+  (let ((view (make-instance 'relation-view)))
+    (seed-node view (make-instance 'relation-node :identifier 1 :asserted-p t
+                                                :proposition '("point.x" 7)))
+    (dolist (pattern '(("point.x") ("point.x" "?x" "?y")))
+      (test-assert (and (null (view-holds view pattern))
+                        (null (view-solve view (list pattern))))
+                   "shorter and longer argument lists fail to match"))
+    (test-assert (and (= 1 (length (view-holds view '("point.x" "?x"))))
+                      (equal (first (first (view-solve view '(("point.x" "?x")))))
+                             '(("?x" . 7))))
+                 "a full match binds each variable"))
+  nil)
+
 (defun run-tests ()
   "Run the Datalisp tests."
   (let ((*test-checks* 0))
     (mapc #'funcall (list #'test-terms #'test-schemas #'test-rule-validation #'test-rule-computations
-                          #'test-evaluation #'test-view-proof #'test-conflict-keys))
+                         #'test-evaluation #'test-view-proof #'test-conflict-keys #'test-query-arity))
     (format t "~&Datalisp passed ~D checks.~%" *test-checks*))
   nil)
