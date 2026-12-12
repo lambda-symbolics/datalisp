@@ -320,18 +320,41 @@ Return the extended environment and whether matching succeeded."
                           item))
                     (rest pattern)))))
 
-(-> view--negation-nodes (relation-view list list &key (:test (option function))) list)
-(defun view--negation-nodes (view pattern environment &key test)
-  "Return all supported explicit negations of PATTERN under ENVIRONMENT.
+(-> view--walk-matches (relation-view list function &key (:admit-p function) (:test (option function)))
+    boolean)
+(defun view--walk-matches (view patterns visit &key admit-p test)
+  "Visit joint matches in positive-then-negative order. Return true on cutoff.
 
-When TEST is given, include only negations it accepts. Distinct visible scopes
-are independent support paths even when their propositions agree."
-  (let ((atom (pattern--instantiate pattern environment)))
-    (remove-if-not (lambda (node)
-                     (and (propositions-equal-p
-                           (second (node-proposition node)) atom)
-                          (or (null test) (funcall test node))))
-                   (gethash (first atom) (view--negated view)))))
+ADMIT-P charges one candidate before inspection, including misses and rejected
+facts. A final admitted candidate can complete a match without another charge."
+  (let ((positive (remove-if #'negation-p patterns))
+        (negative (remove-if-not #'negation-p patterns)))
+    (labels ((admit ()
+               (unless (funcall admit-p)
+                 (return-from view--walk-matches t)))
+
+             (match-negative (remaining environment nodes)
+               (if (null remaining)
+                   (funcall visit environment (reverse nodes))
+                   (let ((atom (pattern--instantiate (second (first remaining)) environment)))
+                     (dolist (node (gethash (first atom) (view--negated view)))
+                       (admit)
+                       (when (and (propositions-equal-p (second (node-proposition node)) atom)
+                                  (or (null test) (funcall test node)))
+                         (match-negative (rest remaining) environment (cons node nodes)))))))
+
+             (match (remaining environment nodes)
+               (if (null remaining)
+                   (match-negative negative environment nodes)
+                   (dolist (node (view--candidates view (first remaining) environment))
+                     (admit)
+                     (when (or (null test) (funcall test node))
+                       (multiple-value-bind (extended matched-p)
+                           (pattern-match (first remaining) (node-proposition node) environment)
+                         (when matched-p
+                           (match (rest remaining) extended (cons node nodes)))))))))
+      (match positive nil nil)
+      nil)))
 
 (-> view--record-error (relation-view list string) null)
 (defun view--record-error (view instance message)
@@ -391,51 +414,18 @@ are independent support paths even when their propositions agree."
 (-> view--run-rule (relation-view list) null)
 (defun view--run-rule (view item)
   "Derive every conclusion of one rule instance ITEM, (OWNER VERSION RULE), within limits."
-  (destructuring-bind (owner version rule) item
-    (declare (ignore owner version))
-    (let ((positive (remove-if #'negation-p (getf (rest rule) :premises)))
-          (negative (remove-if-not #'negation-p (getf (rest rule) :premises))))
-      (labels ((exhausted-p ()
-                 (or (>= (view-matches view) *match-limit*)
-                     (>= (view--steps view) *step-limit*)))
+  (let ((rule (third item)))
+    (flet ((admit-p ()
+             (and (< (view-matches view) *match-limit*)
+                  (< (view--steps view) *step-limit*)
+                  (incf (view--steps view))))
 
-               (match-negative (patterns environment premises)
-                 (cond
-                   ((exhausted-p)
-                    (pushnew (getf (rest rule) :id) (view-incomplete view)
-                             :test #'string=))
-                   ((null patterns)
-                    (view--conclude view item (reverse premises) environment))
-                   (t
-                    (dolist (node (view--negation-nodes
-                                   view (second (first patterns)) environment))
-                      (when (exhausted-p)
-                        (pushnew (getf (rest rule) :id) (view-incomplete view)
-                                 :test #'string=)
-                        (return))
-                      (incf (view--steps view))
-                      (match-negative (rest patterns) environment (cons node premises))))))
-
-               (match (patterns environment premises)
-                 (cond
-                   ((exhausted-p)
-                    (pushnew (getf (rest rule) :id) (view-incomplete view)
-                             :test #'string=))
-                   ((null patterns)
-                    (match-negative negative environment premises))
-                   (t
-                    (dolist (node (view--candidates view (first patterns) environment))
-                      (when (exhausted-p)
-                        (pushnew (getf (rest rule) :id) (view-incomplete view)
-                                 :test #'string=)
-                        (return))
-                      (incf (view--steps view))
-                      (multiple-value-bind (extended matched-p)
-                          (pattern-match (first patterns) (node-proposition node)
-                                            environment)
-                        (when matched-p
-                          (match (rest patterns) extended (cons node premises)))))))))
-        (match positive nil nil))))
+           (conclude (environment premises)
+             (view--conclude view item premises environment)))
+      (when (or (>= (view-matches view) *match-limit*)
+                (view--walk-matches view (getf (rest rule) :premises) #'conclude
+                                    :admit-p #'admit-p))
+        (pushnew (getf (rest rule) :id) (view-incomplete view) :test #'string=))))
   nil)
 
 (-> view--conflict-key (list) list)
@@ -579,46 +569,19 @@ terms. NODES lists the facts matching positive patterns in order, then the expli
 negations required by negative patterns. If TEST is supplied, use only facts it accepts.
 The second value is true if a result or step limit stopped the search; further
 solutions may then exist."
-  (let ((positive  (remove-if #'negation-p patterns))
-        (negative  (remove-if-not #'negation-p patterns))
-        (solutions nil)
+  (let ((solutions nil)
         (count     0)
-        (steps     0)
-        (cut-p     nil))
-    (labels ((match-negative (remaining environment nodes)
-               (cond
-                 ((or (>= count limit) (>= steps *step-limit*))
-                  (setf cut-p t))
-                 ((null remaining)
-                  (incf count)
-                  (push (cons (reverse environment) (reverse nodes)) solutions))
-                 (t
-                  (dolist (node (view--negation-nodes
-                                 view (second (first remaining)) environment :test test))
-                    (when (or (>= count limit) (>= steps *step-limit*))
-                      (setf cut-p t)
-                      (return))
-                    (incf steps)
-                    (match-negative (rest remaining) environment (cons node nodes))))))
+        (steps     0))
+    (flet ((admit-p ()
+             (and (< count limit) (< steps *step-limit*) (incf steps)))
 
-             (match (remaining environment nodes)
-               (cond
-                 ((or (>= count limit) (>= steps *step-limit*))
-                  (setf cut-p t))
-                 ((null remaining)
-                  (match-negative negative environment nodes))
-                 (t
-                  (dolist (node (remove-if-not (lambda (node) (or (null test) (funcall test node)))
-                                               (view--candidates view (first remaining)
-                                                                      environment)))
-                    (incf steps)
-                    (multiple-value-bind (extended matched-p)
-                        (pattern-match (first remaining) (node-proposition node)
-                                          environment)
-                      (when matched-p
-                        (match (rest remaining) extended (cons node nodes)))))))))
-      (match positive nil nil))
-    (values (nreverse solutions) cut-p)))
+           (collect-solution (environment nodes)
+             (incf count)
+             (push (cons (reverse environment) nodes) solutions)))
+      (let ((cut-p (or (not (plusp limit))
+                       (view--walk-matches view patterns #'collect-solution
+                                           :admit-p #'admit-p :test test))))
+        (values (nreverse solutions) cut-p)))))
 
 (-> pattern-display (list) string)
 (defun pattern-display (pattern)

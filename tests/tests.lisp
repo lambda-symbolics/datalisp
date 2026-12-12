@@ -298,6 +298,13 @@
       (evaluate-rules view rules :goals '("event.cancelled"))
       (test-assert (null (view-holds view '("event.departure" "?event" "?time")))
                    "goal pruning skips unrelated rules")
+      (let ((*step-limit* 2)
+            (limited (make-instance 'relation-view :schema-function lookup)))
+        (seed-node limited (view-node view :start))
+        (seed-node limited (view-node view :negative))
+        (evaluate-rules limited rules)
+        (test-assert (and (= (view-matches limited) 1) (null (view-incomplete limited)))
+                     "a rule may conclude on its final step"))
       (evaluate-rules view rules)
       (let* ((result (first (view-holds view '("event.departure" "?event" "?time"))))
              (proof (first (node-justifications result))))
@@ -390,10 +397,39 @@
                  "a full match binds each variable"))
   nil)
 
+(-> test-match-limits () null)
+(defun test-match-limits ()
+  "Charge misses, filters and explicit negations, and finish the last paid match."
+  (let ((view (make-instance 'relation-view))
+        (*step-limit* 2))
+    (dotimes (i 100)
+      (dolist (claim (list (list "point.x" i) (list :not (list "point.y" i))))
+        (seed-node view (make-instance 'relation-node :identifier claim :proposition claim
+                                                     :asserted-p t))))
+    (dolist (case '(((("point.x" -1)) 64 t 2 0)
+                    ((("point.x" "?x")) 64 nil 2 0)
+                    ((("point.x" "?x")) 1 t 1 1)
+                    ((("point.x" 98)) 64 t 2 1)
+                    (((:not ("point.y" 0))) 64 t 0 0)
+                    ((("point.x" "?x") (:not ("point.y" "?x"))) 64 t 2 1)))
+      (destructuring-bind (patterns limit accept calls matches) case
+        (let ((count 0))
+          (multiple-value-bind (solutions cut-p)
+              (view-solve view patterns :limit limit
+                          :test (lambda (node) (declare (ignore node)) (incf count) accept))
+            (test-assert (and cut-p (= count calls) (= matches (length solutions)))
+                         (format nil "stop candidate inspection at the limit for ~S" patterns))))))
+    (let ((*step-limit* 100))
+      (multiple-value-bind (solutions cut-p) (view-solve view '(("point.x" 0)))
+        (test-assert (and (not cut-p) (= (length solutions) 1))
+                     "the last candidate completes the search without a false cutoff"))))
+  nil)
+
 (defun run-tests ()
   "Run the Datalisp tests."
   (let ((*test-checks* 0))
     (mapc #'funcall (list #'test-terms #'test-schemas #'test-rule-validation #'test-rule-computations
-                         #'test-evaluation #'test-view-proof #'test-conflict-keys #'test-query-arity))
+                         #'test-evaluation #'test-view-proof #'test-conflict-keys #'test-query-arity
+                         #'test-match-limits))
     (format t "~&Datalisp passed ~D checks.~%" *test-checks*))
   nil)
