@@ -351,10 +351,33 @@
       (passed-p t "A repeated premise is satisfied by the same proof.")))
   nil)
 
+(-> test-conflict-keys () null)
+(defun test-conflict-keys ()
+  "Compare keyed facts by value regardless of printer settings."
+  (dolist (case '((:entity "a" "b" 1 :supported)
+                  (:quantity (1 "km") (1000 "m") nil :conflicted)
+                  (:quantity (1 "km") (1000 "kg") nil :supported)))
+    (destructuring-bind (type left right print-limit status) case
+      (let ((schema (make-schema :predicate "rate.lookup"
+                                 :arguments `((:name "key" :type ,type)
+                                              (:name "value" :type :number))
+                                 :key '("key")))
+            (view   (make-instance 'relation-view)))
+        (loop for key in (list left right)
+              for id from 1
+              for claim = (make-proposition schema (list key id))
+              do (seed-node view (make-instance 'relation-node :identifier id :schema schema
+                                                               :proposition claim :asserted-p t)))
+        (let ((*print-length* print-limit))
+          (evaluate-rules view nil))
+        (test-assert (eq (node-status view (view-node view 1)) status)
+                     (format nil "conflict for ~S and ~S reflects term equality" left right)))))
+  nil)
+
 (defun run-tests ()
   "Run the Datalisp tests."
   (let ((*test-checks* 0))
     (mapc #'funcall (list #'test-terms #'test-schemas #'test-rule-validation #'test-rule-computations
-                          #'test-evaluation #'test-view-proof))
+                          #'test-evaluation #'test-view-proof #'test-conflict-keys))
     (format t "~&Datalisp passed ~D checks.~%" *test-checks*))
   nil)

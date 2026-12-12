@@ -437,6 +437,15 @@ are independent support paths even when their propositions agree."
         (match positive nil nil))))
   nil)
 
+(-> view--conflict-key (list) list)
+(defun view--conflict-key (key)
+  "Normalize quantity arguments in a proposition key for EQUAL comparison."
+  (cons (first key)
+        (loop for term in (rest key)
+              collect (if (and (consp term) (eq (first term) :quantity))
+                          (multiple-value-list (term-comparable-key term))
+                          term))))
+
 (-> view--detect-conflicts (relation-view) null)
 (defun view--detect-conflicts (view)
   "Mark supported claims that disagree on a keyed value or contradict a negation."
@@ -451,8 +460,8 @@ are independent support paths even when their propositions agree."
                               (node-conflicts positive) :test #'equal))
                    (when-let ((key (and (node-schema node)
                                         (proposition-key (node-proposition node)
-                                                                   (node-schema node)))))
-                     (push node (gethash (prin1-to-string key) groups)))))
+                                                          (node-schema node)))))
+                     (push node (gethash (view--conflict-key key) groups)))))
     (loop for nodes being the hash-values of groups
           do (dolist (node nodes)
                (dolist (other nodes)
